@@ -41,7 +41,7 @@ int freeSlotsFrom(const QByteArray &image, int firstSlot);
 
 struct ImportOptions {
     int firstSlot = 0;
-    int scanList = 0;           // 1-3: also put the channels in that scan list
+    int scanList = 0;           // 1-3 (1-24 on Fusion): also put the channels in that scan list
     bool lockAirband = true;    // switch on "TX lock" for the 118-137 MHz channels
 };
 struct ImportResult {

@@ -46,21 +46,23 @@ QByteArray Radio::readBlock(quint16 offset, int length) {
     return r.mid(8);
 }
 
-QByteArray Radio::readAll(const Progress &progress) {
+QByteArray Radio::readAll(int size, const Progress &progress) {
     QByteArray image;
-    image.reserve(MemSize);
-    for (int offset = 0; offset < MemSize; offset += 0x80) {
-        image += readBlock(quint16(offset), 0x80);
-        if (progress) progress(offset + 0x80, MemSize);
+    image.reserve(size);
+    for (int offset = 0; offset < size;) {
+        const int length = qMin(0x80, size - offset);
+        image += readBlock(quint16(offset), length);
+        offset += length;
+        if (progress) progress(offset, size);
     }
     return image;
 }
 
-void Radio::writeBlock(quint16 offset, const QByteArray &data) {
+void Radio::writeBlock(Model model, quint16 offset, const QByteArray &data) {
     if (data.isEmpty() || data.size() % 8 != 0 || data.size() > 0x80)
         throw RadioError(QStringLiteral("Internal error: bad write block size."));
     for (int i = 0; i < data.size(); ++i)
-        if (!isWritable(offset + i)) throw RadioError(QStringLiteral("Internal error: refusing to write a protected area."));
+        if (!isWritable(model, offset + i)) throw RadioError(QStringLiteral("Internal error: refusing to write a protected area."));
     const QByteArray r = exchange(writeCommand(offset, data));
     if (r.size() < 6 || quint8(r[0]) != 0x1e || quint8(r[4]) != (offset & 0xff) || quint8(r[5]) != (offset >> 8))
         throw RadioError(QStringLiteral("Bad answer while writing at 0x%1.").arg(offset, 4, 16, QLatin1Char('0')));
@@ -68,22 +70,52 @@ void Radio::writeBlock(quint16 offset, const QByteArray &data) {
 
 void Radio::reset() { m_transport.write(buildPacket(resetCommand())); }
 
-bool isWritable(int offset) {
-    return (offset >= 0 && offset < ProgEnd) || (offset >= ExtraStart && offset < ExtraStart + ExtraLength);
+namespace {
+// v4.3
+constexpr int kProgEnd = 0x1D00;
+constexpr int kExtraStart = 0x1FF2;
+constexpr int kExtraLength = 8;
+// Fusion
+constexpr int kFusionProgEnd = 0xA178;
+constexpr int kFusionVersionStart = 0xA160;
+constexpr int kFusionVersionEnd = 0xA170;
+} // namespace
+
+bool isWritable(Model model, int offset) {
+    switch (model) {
+    case Model::V43:
+        return (offset >= 0 && offset < kProgEnd) || (offset >= kExtraStart && offset < kExtraStart + kExtraLength);
+    case Model::Fusion7:
+        return offset >= 0 && offset < kFusionProgEnd && !(offset >= kFusionVersionStart && offset < kFusionVersionEnd);
+    case Model::None:
+        break;
+    }
+    return false;
+}
+
+bool differsOutsideWritable(const QByteArray &a, const QByteArray &b) {
+    const Model model = modelOf(a);
+    if (model == Model::None || a.size() != b.size()) return false;
+    for (int i = 0; i < a.size(); ++i)
+        if (a[i] != b[i] && !isWritable(model, i)) return true;
+    return false;
 }
 
 QList<WriteBlock> planWrites(const QByteArray &base, const QByteArray &work) {
     QList<WriteBlock> plan;
-    if (base.size() != MemSize || work.size() != MemSize) return plan;
-    for (int offset = 0; offset < ProgEnd; offset += 8) {
-        if (base.mid(offset, 8) == work.mid(offset, 8)) continue;
+    const Model model = modelOf(work);
+    if (model == Model::None || base.size() != work.size()) return plan;
+    // Both writable areas start on a multiple of 8 and are whole blocks of 8 bytes.
+    const int end = model == Model::Fusion7 ? kFusionProgEnd : kProgEnd;
+    for (int offset = 0; offset < end; offset += 8) {
+        if (!isWritable(model, offset) || base.mid(offset, 8) == work.mid(offset, 8)) continue;
         if (!plan.isEmpty() && plan.last().offset + plan.last().data.size() == offset && plan.last().data.size() < 0x80)
             plan.last().data += work.mid(offset, 8);
         else
             plan.append({offset, work.mid(offset, 8)});
     }
-    if (base.mid(ExtraStart, ExtraLength) != work.mid(ExtraStart, ExtraLength))
-        plan.append({ExtraStart, work.mid(ExtraStart, ExtraLength)});
+    if (model == Model::V43 && base.mid(kExtraStart, kExtraLength) != work.mid(kExtraStart, kExtraLength))
+        plan.append({kExtraStart, work.mid(kExtraStart, kExtraLength)});
     return plan;
 }
 
@@ -112,12 +144,18 @@ WriteResult writeToRadio(Radio &radio, const QByteArray &base, const QByteArray 
     };
 
     result.firmware = radio.hello();
-    if (!firmwareSupported(result.firmware)) {
+    const Model model = modelForFirmware(result.firmware);
+    if (model == Model::None) {
         result.status = WriteResult::UnsupportedFirmware;
         return result;
     }
+    if (model != modelOf(work)) {
+        result.status = WriteResult::WrongFirmware;
+        return result;
+    }
+    const int size = memSize(model);
 
-    const QByteArray current = radio.readAll([&](int d, int t) { report(QStringLiteral("Reading the radio"), d, t); });
+    const QByteArray current = radio.readAll(size, [&](int d, int t) { report(QStringLiteral("Reading the radio"), d, t); });
     result.radioImage = current;
     result.backupPath = saveBackup(options.backupDir, result.firmware, current);
 
@@ -130,11 +168,11 @@ WriteResult writeToRadio(Radio &radio, const QByteArray &base, const QByteArray 
     }
 
     for (const WriteBlock &block : plan) {
-        radio.writeBlock(quint16(block.offset), block.data);
+        radio.writeBlock(model, quint16(block.offset), block.data);
         report(QStringLiteral("Writing"), ++result.blocksWritten, int(plan.size()));
     }
 
-    const QByteArray after = radio.readAll([&](int d, int t) { report(QStringLiteral("Verifying"), d, t); });
+    const QByteArray after = radio.readAll(size, [&](int d, int t) { report(QStringLiteral("Verifying"), d, t); });
     result.radioImage = after;
     for (const WriteBlock &block : plan)
         if (after.mid(block.offset, block.data.size()) != block.data) {

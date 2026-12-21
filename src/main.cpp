@@ -31,8 +31,9 @@ int main(int argc, char **argv) {
         try {
             k5::SerialTransport transport(QString::fromLocal8Bit(argv[2]));
             k5::Radio radio(transport);
-            out << "firmware: " << radio.hello() << Qt::endl;
-            const QByteArray image = radio.readAll();
+            const QString firmware = radio.hello();
+            out << "firmware: " << firmware << Qt::endl;
+            const QByteArray image = radio.readAll(k5::readSizeForFirmware(firmware));
             QFile f(QString::fromLocal8Bit(argv[3]));
             if (!f.open(QIODevice::WriteOnly) || f.write(image) != image.size()) {
                 err << "cannot write " << argv[3] << Qt::endl;
@@ -62,7 +63,8 @@ int main(int argc, char **argv) {
     for (int i = 1; i < args.size(); ++i) {
         if (args.at(i) == QLatin1String("--screenshot") && i + 1 < args.size()) screenshot = args.at(++i);   // for testing
         else if (args.at(i) == QLatin1String("--tab") && i + 1 < args.size()) window.showTab(args.at(++i).toInt());      // for testing
-        else if (args.at(i) == QLatin1String("--new")) QTimer::singleShot(0, &window, [&window] { window.newFile(); });   // for testing
+        else if (args.at(i) == QLatin1String("--new")) QTimer::singleShot(0, &window, [&window] { window.newFile(k5::Model::V43); });   // for testing
+        else if (args.at(i) == QLatin1String("--new-fusion")) QTimer::singleShot(0, &window, [&window] { window.newFile(k5::Model::Fusion7); });   // for testing
         else if (args.at(i) == QLatin1String("--import")) QTimer::singleShot(100, &window, [&window] { window.importPresets(qEnvironmentVariable("K5_IMPORT_TICK").split(',', Qt::SkipEmptyParts)); });   // for testing
         else window.openFile(args.at(i));
     }

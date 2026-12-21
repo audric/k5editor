@@ -2,6 +2,7 @@
 #include <QApplication>
 #include <QBrush>
 #include <QComboBox>
+#include <QMouseEvent>
 #include <QPalette>
 #include <QStyle>
 #include <cmath>
@@ -11,13 +12,14 @@ using k5::Channel;
 namespace {
 
 const char *kHeaders[ChannelModel::ColumnCount] = {"#", "Name", "Frequency", "Shift", "Offset", "RX tone", "TX tone",
-                                                  "Mode", "Width", "Power", "Step", "L1", "L2", "L3", "Compander",
+                                                  "Mode", "Width", "Power", "Step", "L1", "L2", "L3", "Scan list", "Compander",
                                                   "Scrambler", "Busy lock", "TX lock", "Reverse", "PTT ID"};
 const char *kHeaderTips[ChannelModel::ColumnCount] = {
     "Memory slot", "Up to 10 characters", "Receive frequency in MHz. Clear it to delete the channel.",
     "Direction of the transmit shift", "Transmit shift in MHz", "Tone needed to open the squelch",
     "Tone sent when transmitting", "Modulation", "Channel width", "Transmit power. USER follows the SetPwr setting.",
-    "Tuning step in kHz", "Member of scan list 1", "Member of scan list 2", "Member of scan list 3", "Compander",
+    "Tuning step in kHz", "Member of scan list 1", "Member of scan list 2", "Member of scan list 3",
+    "The scan list this channel is in: one of the 24, or ALL for every list", "Compander",
     "Scrambler", "Do not transmit while the channel is busy", "Never transmit on this channel",
     "Swap receive and transmit frequencies", "DTMF code sent with PTT"};
 
@@ -52,7 +54,9 @@ QString stepText(int i) {
 
 QString at(const QStringList &l, int i) { return i >= 0 && i < l.size() ? l.at(i) : QStringLiteral("?%1").arg(i); }
 
-QStringList options(int col) {
+} // namespace
+
+QStringList ChannelModel::options(int col) const {
     switch (col) {
     case ChannelModel::Shift: return kShift;
     case ChannelModel::RxTone:
@@ -68,11 +72,12 @@ QStringList options(int col) {
     case ChannelModel::Compander: return k5::companderNames();
     case ChannelModel::Scrambler: return k5::scramblerNames();
     case ChannelModel::PttId: return k5::pttIdNames();
+    case ChannelModel::ScanList: return k5::scanListChoices(*m_work);
     }
     return {};
 }
 
-QString text(const Channel &c, int col) {
+QString ChannelModel::text(const Channel &c, int col) const {
     switch (col) {
     case ChannelModel::Name: return c.name;
     case ChannelModel::Freq: return mhzText(c.freq);
@@ -87,9 +92,12 @@ QString text(const Channel &c, int col) {
     case ChannelModel::Compander: return at(k5::companderNames(), c.compander);
     case ChannelModel::Scrambler: return at(k5::scramblerNames(), c.scrambler);
     case ChannelModel::PttId: return at(k5::pttIdNames(), c.pttId);
+    case ChannelModel::ScanList: return at(k5::scanListChoices(*m_work), c.scanList);
     }
     return {};
 }
+
+namespace {
 
 bool parseMhz(const QString &input, quint32 &out) {
     QString t = input.trimmed();
@@ -117,7 +125,7 @@ void ChannelModel::reload() {
     endResetModel();
 }
 
-int ChannelModel::rowCount(const QModelIndex &parent) const { return parent.isValid() || !ready() ? 0 : k5::ChannelCount; }
+int ChannelModel::rowCount(const QModelIndex &parent) const { return parent.isValid() || !ready() ? 0 : k5::channelCount(*m_work); }
 int ChannelModel::columnCount(const QModelIndex &parent) const { return parent.isValid() ? 0 : ColumnCount; }
 
 Channel ChannelModel::channel(int row) const { return ready() ? k5::decodeChannel(*m_work, row) : Channel{}; }
@@ -156,7 +164,7 @@ QVariant ChannelModel::data(const QModelIndex &index, int role) const {
         return text(c, col);
     }
     if (role == Qt::TextAlignmentRole && (col == Freq || col == Offset)) return int(Qt::AlignRight | Qt::AlignVCenter);
-    if (role == Qt::FontRole && m_base && m_base->size() == k5::MemSize) {
+    if (role == Qt::FontRole && m_base && m_base->size() == m_work->size()) {
         // changed since the image was read: shown in bold
         const Channel b = k5::decodeChannel(*m_base, row);
         const bool changed = b.empty || (isCheckColumn(col) ? checkValue(b, col) != checkValue(c, col) : text(b, col) != text(c, col));
@@ -248,16 +256,17 @@ bool ChannelModel::setData(const QModelIndex &index, const QVariant &value, int 
             case Compander: c.compander = i; break;
             case Scrambler: c.scrambler = i; break;
             case PttId: c.pttId = i; break;
+            case ScanList: c.scanList = i; break;
             }
         }
     }
-    if (c == before) return true;
-    setChannel(row, c);
+    if (c != before) setChannel(row, c);
+    emit cellSet(row, col, value, role);
     return true;
 }
 
 void ChannelModel::setChannel(int row, const Channel &c) {
-    if (!ready() || row < 0 || row >= k5::ChannelCount) return;
+    if (!ready() || row < 0 || row >= rowCount()) return;
     k5::encodeChannel(*m_work, row, c);
     emit dataChanged(index(row, 0), index(row, ColumnCount - 1));
     emit edited();
@@ -275,7 +284,7 @@ void ChannelModel::swapChannels(int a, int b) {
 int ChannelModel::problemCount() const {
     int n = 0;
     if (ready())
-        for (int i = 0; i < k5::ChannelCount; ++i) n += !k5::channelProblems(*m_work, i).isEmpty();
+        for (int i = 0; i < rowCount(); ++i) n += !k5::channelProblems(*m_work, i).isEmpty();
     return n;
 }
 
@@ -290,23 +299,35 @@ static bool onlyBandMarkerWrong(const QByteArray &image, int row) {
 int ChannelModel::bandMarkerProblemCount() const {
     int n = 0;
     if (ready())
-        for (int i = 0; i < k5::ChannelCount; ++i) n += onlyBandMarkerWrong(*m_work, i);
+        for (int i = 0; i < rowCount(); ++i) n += onlyBandMarkerWrong(*m_work, i);
     return n;
 }
 
 int ChannelModel::fixBandMarkers() {
     int n = 0;
     if (!ready()) return 0;
-    for (int i = 0; i < k5::ChannelCount; ++i)
+    for (int i = 0; i < rowCount(); ++i)
         if (onlyBandMarkerWrong(*m_work, i)) {
             k5::encodeChannel(*m_work, i, k5::decodeChannel(*m_work, i));
             ++n;
         }
     if (n) {
-        emit dataChanged(index(0, 0), index(k5::ChannelCount - 1, ColumnCount - 1));
+        emit dataChanged(index(0, 0), index(rowCount() - 1, ColumnCount - 1));
         emit edited();
     }
     return n;
+}
+
+QItemSelectionModel::SelectionFlags ChannelTable::selectionCommand(const QModelIndex &index, const QEvent *event) const {
+    const bool mouse = event && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease ||
+                                 event->type() == QEvent::MouseButtonDblClick);
+    if (mouse && index.isValid() && index.column() != ChannelModel::Num) {
+        const auto *e = static_cast<const QMouseEvent *>(event);
+        if (e->button() == Qt::LeftButton && e->modifiers() == Qt::NoModifier && selectionModel()->isRowSelected(index.row(), index.parent()) &&
+            selectionModel()->selectedRows().size() > 1)
+            return QItemSelectionModel::NoUpdate;
+    }
+    return QTableView::selectionCommand(index, event);
 }
 
 bool ChannelFilter::filterAcceptsRow(int row, const QModelIndex &parent) const {

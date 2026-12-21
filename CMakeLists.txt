@@ -31,7 +31,7 @@ endif()
 
 add_library(k5core STATIC
   src/core/protocol.cpp src/core/protocol.h
-  src/core/f4hwn.cpp src/core/f4hwn.h src/core/defaults.inc
+  src/core/f4hwn.cpp src/core/f4hwn.h src/core/defaults.inc src/core/defaults_fusion7.inc
   src/core/presets.cpp src/core/presets.h
   src/core/sync.cpp src/core/sync.h
   ${K5_SERIAL_SOURCE} src/core/serialtransport.h)

@@ -3,7 +3,7 @@
 
 Everything in them is made up; no real radio was dumped. The bytes are written
 here by hand, independently of the C++ code under test, following the layout in
-the F4HWN CHIRP driver.
+the F4HWN CHIRP drivers.
 """
 import struct
 from pathlib import Path
@@ -70,7 +70,64 @@ def damaged():
     return img
 
 
+# ---- F4HWN Fusion v7.0 (UV-K5 V3 / UV-K1), following f4hwn.chirp.v7.0.0.py and the firmware's settings.c
+F_SIZE, F_NAMES, F_ATTR, F_LISTNAMES = 0xB190, 0x4000, 0x8000, 0x880E
+
+
+def fusion_blank():
+    img = bytearray(b"\xff" * F_SIZE)
+    for i in range(1024):
+        img[F_ATTR + 2 * i:F_ATTR + 2 * i + 2] = b"\x07\x00"     # how the firmware marks a free slot
+    return img
+
+
+def fchannel(img, slot, name, mhz, *, offset=0.0, shift=0, rx=(0, 0), tx=(0, 0), mod=0, narrow=False, power=0,
+             step=4, scanlist=0, compander=0, band, top_bits=0, pad=b" "):
+    """slot is 1-based; scanlist is 0 (none), 1-24 or 25 (all); top_bits are bits 5-7 of the first attribute byte."""
+    i = slot - 1
+    rec = struct.pack("<II", round(mhz * 1e5), round(offset * 1e5))
+    rec += bytes([rx[1], tx[1], tx[0] << 4 | rx[0], mod << 4 | shift, power << 2 | (2 if narrow else 0), 0, step, 0])
+    img[i * 16:i * 16 + 16] = rec
+    img[F_ATTR + 2 * i] = top_bits | compander << 3 | band
+    img[F_ATTR + 2 * i + 1] = scanlist
+    img[F_NAMES + i * 16:F_NAMES + i * 16 + 16] = name.encode("ascii").ljust(10, pad) + bytes(6)
+
+
+def fusion():
+    img = fusion_blank()
+    fchannel(img, 1, "FUSION ONE", 446.00625, scanlist=1, band=5)
+    fchannel(img, 2, "RPT VHF", 145.600, offset=0.6, shift=2, tx=(1, 8), power=7, scanlist=2, band=2)
+    fchannel(img, 3, "EVERY LIST", 433.500, power=6, scanlist=25, band=5)
+    fchannel(img, 4, "AIR", 118.100, mod=1, narrow=True, power=6, step=5, band=1)
+    fchannel(img, 7, "OLD BAND", 27.125, mod=1, step=3, band=1)                       # marker should be 0
+    fchannel(img, 600, "FAR SLOT", 439.000, offset=1.6, shift=1, tx=(2, 0), scanlist=24, compander=3, band=5)
+    fchannel(img, 1024, "LAST", 868.000, step=5, band=6, top_bits=0x80, pad=b"\0")   # as the radio's own menu saves it
+
+    img[F_LISTNAMES:F_LISTNAMES + 4] = b"PMR "
+    img[F_LISTNAMES + 4:F_LISTNAMES + 8] = b"RPT "
+    img[F_LISTNAMES + 23 * 4:F_LISTNAMES + 24 * 4] = b"X   "
+    put(img, 0x9000, "a0aa9002000000000000000008000400")          # one VFO, 430.000 MHz
+
+    put(img, 0xA000, "12030b0048010404")                          # RxA, squelch 3, 1 min, arrow keys, VOX 5, mic +16 dB
+    put(img, 0xA008, "1a030004030c0300")                          # backlight 1..10, full watch, 1 min, STE, narrower
+    put(img, 0xA0A8, "07031604000e0004" "ffffffff")              # beep, keys (FOX HUNT on side key 1 long), logo screen
+    put(img, 0xA0C0, "0101000100")                                # noise gate, roger, main VFO B
+    img[0xA0C8:0xA0D8] = b"K5 EDITOR".ljust(12, b"\0") + b"\x00\xff\xff\xff"
+    img[0xA0D8:0xA0E8] = b"FUSION".ljust(12, b"\0") + b"\x00\xff\xff\xff"
+    put(img, 0xA0E8, "01ffffffff1e0a0a0a0a")                      # DTMF side tone and timings
+    img[0xA110:0xA130] = b"123" + bytes(13) + b"456" + bytes(13)
+    put(img, 0xA130, "9a000057020200ff")                          # priority scan on, MIX; channels 1 and 600; call channel 3
+    put(img, 0xA150, "03ffffffff00ff5a")                          # F Lock CE HAM, mic bar, battery percent ...
+    put(img, 0xA158, "ffff02053d9c2165")                          # lock scope, font, timer, display, indicators, power
+    img[0xA160:0xA170] = b"v7.0.0".ljust(16, b"\0")              # written by the firmware itself
+    put(img, 0xA170, "050000" + b"MIX".hex() + "0100")            # mix of lists 1 and 3
+    for a in range(0xB000, F_SIZE):
+        img[a] = (a * 7 + 3) & 0xff                               # stands in for calibration
+    return img
+
+
 if __name__ == "__main__":
     (HERE / "f4hwn_v43.bin").write_bytes(healthy())
     (HERE / "damaged.bin").write_bytes(damaged())
+    (HERE / "fusion_v7.bin").write_bytes(fusion())
     print("fixtures written")

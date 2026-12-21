@@ -11,14 +11,14 @@
 
 using k5::Setting;
 
-SettingsPanel::SettingsPanel(const QString &group, QWidget *parent) : QWidget(parent), m_group(group) {
+SettingsPanel::SettingsPanel(k5::Model model, const QString &group, QWidget *parent) : QWidget(parent), m_model(model), m_group(group) {
     auto *inner = new QWidget;
     auto *form = new QFormLayout(inner);
     form->setFieldGrowthPolicy(QFormLayout::FieldsStayAtSizeHint);
     form->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
     form->setHorizontalSpacing(16);
 
-    for (const Setting &s : k5::settings()) {
+    for (const Setting &s : k5::settings(model)) {
         if (s.group != group) continue;
         const QString id = s.id;
         QWidget *editor = nullptr;
@@ -28,6 +28,7 @@ SettingsPanel::SettingsPanel(const QString &group, QWidget *parent) : QWidget(pa
             for (int i = 0; i < s.options.size(); ++i)
                 if (s.options.at(i) != QLatin1String("N/U")) combo->addItem(s.options.at(i), i);
             combo->setMaxVisibleItems(20);
+            if (s.channelsFrom >= 0) combo->setMinimumContentsLength(28);      // room for "Channel M1024  " and a name
             combo->setPlaceholderText(tr("(not set)"));
             combo->setFocusPolicy(Qt::StrongFocus);
             connect(combo, &QComboBox::activated, this, [this, id, combo](int) { apply(id, combo->currentData()); });
@@ -82,10 +83,9 @@ void SettingsPanel::setImages(QByteArray *work, const QByteArray *base) {
 }
 
 void SettingsPanel::reload() {
-    const bool ready = m_work && m_work->size() == k5::MemSize;
-    setEnabled(ready);
-    if (!ready) return;
-    for (const Setting &s : k5::settings())
+    setEnabled(ready());
+    if (!ready()) return;
+    for (const Setting &s : k5::settings(m_model))
         if (s.group == m_group) refreshOne(s);
 }
 
@@ -99,6 +99,11 @@ void SettingsPanel::refreshOne(const Setting &s) {
         switch (s.kind) {
         case Setting::List: {
             auto *combo = static_cast<QComboBox *>(editor);
+            if (s.refersToNames())        // the names of channels and scan lists may have changed
+                for (int i = 0; i < combo->count(); ++i) {
+                    const QString text = k5::settingOptionText(*m_work, s, combo->itemData(i).toInt());
+                    if (combo->itemText(i) != text) combo->setItemText(i, text);
+                }
             combo->setCurrentIndex(combo->findData(v.toInt()));
             if (combo->currentIndex() < 0) note = tr("The radio holds a value this firmware does not use; it will apply its default.");
             break;
@@ -119,13 +124,13 @@ void SettingsPanel::refreshOne(const Setting &s) {
     }
     m_loading = false;
     QFont f = font();
-    f.setBold(m_base && m_base->size() == k5::MemSize && k5::settingValue(*m_base, s.id) != v);
+    f.setBold(m_base && m_base->size() == m_work->size() && k5::settingValue(*m_base, s.id) != v);
     m_labels.value(s.id)->setFont(f);
 }
 
 void SettingsPanel::apply(const QString &id, const QVariant &value) {
-    if (m_loading || !m_work) return;
-    const Setting *s = k5::findSetting(id);
+    if (m_loading || !ready()) return;
+    const Setting *s = k5::findSetting(m_model, id);
     if (k5::settingValue(*m_work, id) == value) return;
     if (!k5::setSettingValue(*m_work, id, value)) {
         if (id == QLatin1String("int_flock"))

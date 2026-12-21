@@ -3,12 +3,14 @@
 #include <QAbstractTableModel>
 #include <QSortFilterProxyModel>
 #include <QStyledItemDelegate>
+#include <QTableView>
 
-// The 200 memory channels of the working image, one row per slot.
+// The memory channels of the working image, one row per slot. Which scan list columns
+// mean something depends on the image's firmware: List1-List3 on v4.3, ScanList on Fusion.
 class ChannelModel : public QAbstractTableModel {
     Q_OBJECT
 public:
-    enum Column { Num, Name, Freq, Shift, Offset, RxTone, TxTone, Mode, Width, Power, Step, List1, List2, List3,
+    enum Column { Num, Name, Freq, Shift, Offset, RxTone, TxTone, Mode, Width, Power, Step, List1, List2, List3, ScanList,
                   Compander, Scrambler, BusyLock, TxLock, Reverse, PttId, ColumnCount };
     enum { OptionsRole = Qt::UserRole + 1, EmptyRole };
 
@@ -35,9 +37,13 @@ public:
 signals:
     void edited();
     void rejected(const QString &reason);
+    // A cell was given a new value through setData(), as when the user edits it.
+    void cellSet(int row, int column, const QVariant &value, int role);
 
 private:
-    bool ready() const { return m_work && m_work->size() == k5::MemSize; }
+    bool ready() const { return m_work && k5::modelOf(*m_work) != k5::Model::None; }
+    QStringList options(int column) const;
+    QString text(const k5::Channel &channel, int column) const;
     bool fail(const QString &reason);
     QByteArray *m_work = nullptr;
     const QByteArray *m_base = nullptr;
@@ -57,6 +63,17 @@ protected:
 private:
     QString m_text;
     bool m_hideEmpty = false;
+};
+
+// The channel table. Clicking a cell of a row that is already part of a selection of
+// several rows keeps that selection, so the cell can be edited for all of them. Clicking
+// the "#" column, or any row outside the selection, selects as usual.
+class ChannelTable : public QTableView {
+public:
+    using QTableView::QTableView;
+
+protected:
+    QItemSelectionModel::SelectionFlags selectionCommand(const QModelIndex &index, const QEvent *event = nullptr) const override;
 };
 
 // Offers a drop-down for columns that have a fixed set of values.

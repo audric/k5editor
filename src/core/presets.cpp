@@ -129,7 +129,7 @@ PresetFile parsePresetCsv(const QByteArray &bytes, const QString &id) {
 
     QStringList columns;
     QChar sep = ',';
-    QByteArray scratch(MemSize, '\xff');
+    QByteArray scratch(memSize(Model::V43), '\xff');      // names and values are stored alike in both firmwares
     int lineNo = 0;
     for (const QString &rawLine : text.split('\n')) {
         ++lineNo;
@@ -234,18 +234,20 @@ const PresetGroup *findPresetGroup(const QString &id) {
 
 int freeSlotsFrom(const QByteArray &image, int firstSlot) {
     int n = 0;
-    for (int i = qMax(0, firstSlot); i < ChannelCount; ++i) n += decodeChannel(image, i).empty;
+    for (int i = qMax(0, firstSlot); i < channelCount(image); ++i) n += decodeChannel(image, i).empty;
     return n;
 }
 
 ImportResult importPreset(QByteArray &image, const PresetGroup &group, const ImportOptions &options) {
     ImportResult r;
-    if (image.size() != MemSize || options.firstSlot < 0 || options.firstSlot >= ChannelCount) {
+    const Model model = modelOf(image);
+    const int count = channelCount(model);
+    if (model == Model::None || options.firstSlot < 0 || options.firstSlot >= count) {
         r.error = QStringLiteral("Bad starting slot.");
         return r;
     }
     QList<int> placed;
-    for (int i = options.firstSlot; i < ChannelCount && placed.size() < group.channels.size(); ++i)
+    for (int i = options.firstSlot; i < count && placed.size() < group.channels.size(); ++i)
         if (decodeChannel(image, i).empty) placed << i;
     if (placed.size() < group.channels.size()) {
         r.error = QStringLiteral("\"%1\" needs %2 empty slots but only %3 are free from slot %4 on.")
@@ -254,7 +256,10 @@ ImportResult importPreset(QByteArray &image, const PresetGroup &group, const Imp
     }
     for (int i = 0; i < placed.size(); ++i) {
         Channel c = group.channels.at(i);
-        if (options.scanList >= 1 && options.scanList <= 3) c.scanLists = 1 << (options.scanList - 1);
+        if (options.scanList >= 1 && options.scanList <= scanListCount(model)) {
+            if (model == Model::Fusion7) c.scanList = options.scanList;
+            else c.scanLists = 1 << (options.scanList - 1);
+        }
         if (options.lockAirband && isAirband(c)) c.txLock = true;
         encodeChannel(image, placed.at(i), c);
     }

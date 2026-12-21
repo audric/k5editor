@@ -5,11 +5,11 @@
 
 class QLabel;
 
-// A form for all settings of one group, generated from the settings table.
+// A form for all settings of one group of one firmware, generated from its settings table.
 class SettingsPanel : public QWidget {
     Q_OBJECT
 public:
-    SettingsPanel(const QString &group, QWidget *parent = nullptr);
+    SettingsPanel(k5::Model model, const QString &group, QWidget *parent = nullptr);
     void setImages(QByteArray *work, const QByteArray *base);
     void reload();
 
@@ -20,6 +20,8 @@ signals:
 private:
     void apply(const QString &id, const QVariant &value);
     void refreshOne(const k5::Setting &setting);
+    bool ready() const { return m_work && k5::modelOf(*m_work) == m_model; }
+    k5::Model m_model;
     QString m_group;
     QByteArray *m_work = nullptr;
     const QByteArray *m_base = nullptr;

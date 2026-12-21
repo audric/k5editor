@@ -16,8 +16,10 @@ static QByteArray fixture(const char *name) {
     return f.readAll();
 }
 static QByteArray hex(const char *h) { return QByteArray::fromHex(h); }
+// The older tests are all about F4HWN v4.3; the Fusion ones name their sizes.
+static const int MemSize = memSize(Model::V43), ChannelCount = channelCount(Model::V43);
 static int slotByName(const QByteArray &img, const QString &name) {
-    for (int i = 0; i < ChannelCount; ++i)
+    for (int i = 0; i < channelCount(img); ++i)
         if (decodeChannel(img, i).name == name) return i;
     return -1;
 }
@@ -215,12 +217,12 @@ private slots:
         QCOMPARE(settingValue(img, "squelch").toInt(), 1);
         QCOMPARE(settingValue(img, "logo1").toString(), QString("QUANSHENG"));
         QCOMPARE(settingValue(img, "logo2").toString(), QString("UV-K5"));
-        QCOMPARE(findSetting("int_flock")->options.at(settingValue(img, "int_flock").toInt()), QString("DEFAULT+ (137-174, 400-470)"));
-        QCOMPARE(findSetting("tot")->options.at(settingValue(img, "tot").toInt()), QString("1 min"));
+        QCOMPARE(findSetting(Model::V43, "int_flock")->options.at(settingValue(img, "int_flock").toInt()), QString("DEFAULT+ (137-174, 400-470)"));
+        QCOMPARE(findSetting(Model::V43, "tot")->options.at(settingValue(img, "tot").toInt()), QString("1 min"));
         for (const char *id : {"sl1PriorCh1", "sl1PriorCh2", "sl2PriorCh1", "sl2PriorCh2", "sl3PriorCh1", "sl3PriorCh2"})
             QCOMPARE(settingValue(img, id).toInt(), 0);                  // no channels to point at
         int set = 0;
-        for (const Setting &s : settings()) {
+        for (const Setting &s : settings(Model::V43)) {
             const QVariant v = settingValue(img, s.id);
             QVERIFY2(v.isValid(), qPrintable(s.id));
             QByteArray again = img;
@@ -536,14 +538,14 @@ private slots:
     void readsSettingsFromImage() {
         const QByteArray img = fixture("f4hwn_v43.bin");
         QCOMPARE(settingValue(img, "squelch").toInt(), 1);
-        QCOMPARE(findSetting("mic_gain")->options.at(settingValue(img, "mic_gain").toInt()), QString("+12.0dB"));
+        QCOMPARE(findSetting(Model::V43, "mic_gain")->options.at(settingValue(img, "mic_gain").toInt()), QString("+12.0dB"));
         QCOMPARE(settingValue(img, "backlight_min").toInt(), 0);
         QCOMPARE(settingValue(img, "backlight_max").toInt(), 10);
         QCOMPARE(settingValue(img, "logo1").toString(), QString("K5 EDITOR"));
-        QCOMPARE(findSetting("int_flock")->options.at(settingValue(img, "int_flock").toInt()), QString("UNLOCK ALL"));
-        QCOMPARE(findSetting("set_pwr")->options.at(settingValue(img, "set_pwr").toInt()), QString("< 20mW"));
-        QCOMPARE(findSetting("tot")->options.at(settingValue(img, "tot").toInt()), QString("1 min"));
-        QCOMPARE(findSetting("battery_save")->options.at(settingValue(img, "battery_save").toInt()), QString("1:4"));
+        QCOMPARE(findSetting(Model::V43, "int_flock")->options.at(settingValue(img, "int_flock").toInt()), QString("UNLOCK ALL"));
+        QCOMPARE(findSetting(Model::V43, "set_pwr")->options.at(settingValue(img, "set_pwr").toInt()), QString("< 20mW"));
+        QCOMPARE(findSetting(Model::V43, "tot")->options.at(settingValue(img, "tot").toInt()), QString("1 min"));
+        QCOMPARE(findSetting(Model::V43, "battery_save")->options.at(settingValue(img, "battery_save").toInt()), QString("1:4"));
         QCOMPARE(settingValue(img, "s0_level").toInt(), -130);
         QCOMPARE(settingValue(img, "button_beep").toBool(), false);
         QCOMPARE(settingValue(img, "mic_bar").toBool(), true);
@@ -551,8 +553,8 @@ private slots:
     }
     void everySettingReadsWithoutCrashingAndHasGroup() {
         const QByteArray img = fixture("f4hwn_v43.bin");
-        QVERIFY(settings().size() > 40);
-        for (const Setting &s : settings()) {
+        QVERIFY(settings(Model::V43).size() > 40);
+        for (const Setting &s : settings(Model::V43)) {
             QVERIFY2(!s.group.isEmpty() && !s.label.isEmpty(), qPrintable(s.id));
             QVERIFY2(settingValue(img, s.id).isValid(), qPrintable(s.id));
         }
@@ -560,7 +562,7 @@ private slots:
     void writingASettingBackKeepsItsValue() {
         const QByteArray img = fixture("f4hwn_v43.bin");
         int checked = 0;
-        for (const Setting &s : settings()) {
+        for (const Setting &s : settings(Model::V43)) {
             const QVariant v = settingValue(img, s.id);
             if (s.kind == Setting::List && v.toInt() < 0) continue;                         // stored value not in list
             if (s.kind == Setting::Int && (v.toInt() < s.min || v.toInt() > s.max)) continue; // stored value out of range
@@ -708,7 +710,7 @@ private slots:
         FakeRadio fake; fake.eeprom = fixture("f4hwn_v43.bin");
         Radio radio(fake);
         QCOMPARE(radio.hello(), QString("F4HWN v4.3"));
-        QCOMPARE(radio.readAll(), fake.eeprom);
+        QCOMPARE(radio.readAll(MemSize), fake.eeprom);
         QVERIFY(fake.writes.isEmpty());
     }
     void helloSurvivesBootNoiseAndOneLostCommand() {
@@ -830,6 +832,422 @@ private slots:
         QCOMPARE(r.status, WriteResult::VerifyFailed);
         QCOMPARE(fake.writes.size(), 1);
         QVERIFY(!fake.wasReset);
+    }
+
+    // ---- F4HWN Fusion v7.0: the other memory layout
+    void firmwaresAndImagesAreToldApart() {
+        QCOMPARE(modelForFirmware("F4HWN v4.3"), Model::V43);
+        QCOMPARE(modelForFirmware("F4HWN v7.0.0"), Model::Fusion7);
+        QCOMPARE(modelForFirmware("F4HWN v7.1.0"), Model::None);          // a later layout is not assumed to be the same
+        QCOMPARE(modelForFirmware("F4HWN v5.4.0"), Model::None);
+        QCOMPARE(modelForFirmware("7.00.16"), Model::None);               // stock
+        QVERIFY(!firmwareSupported("7.00.16"));
+        QCOMPARE(modelOf(fixture("f4hwn_v43.bin")), Model::V43);
+        QCOMPARE(modelOf(fixture("fusion_v7.bin")), Model::Fusion7);
+        QCOMPARE(modelOf(QByteArray(1000, '\xff')), Model::None);
+        QCOMPARE(memSize(Model::Fusion7), 0xB190);
+        QCOMPARE(channelCount(Model::Fusion7), 1024);
+        QCOMPARE(readSizeForFirmware("F4HWN v7.0.0"), 0xB190);
+        QCOMPARE(readSizeForFirmware("7.00.16"), 0x2000);
+        // a setting of one firmware is not offered, read or written on the other
+        QVERIFY(findSetting(Model::Fusion7, "set_fnt") && !findSetting(Model::V43, "set_fnt"));
+        QVERIFY(findSetting(Model::V43, "sl1PriorCh1") && !findSetting(Model::Fusion7, "sl1PriorCh1"));
+        QByteArray v43 = fixture("f4hwn_v43.bin");
+        QVERIFY(!settingValue(v43, "set_fnt").isValid());
+        QVERIFY(!setSettingValue(v43, "set_fnt", 1));
+        QCOMPARE(v43, fixture("f4hwn_v43.bin"));
+    }
+    void fusionDecodesChannels() {
+        const QByteArray img = fixture("fusion_v7.bin");
+        const Channel one = decodeChannel(img, 0);
+        QCOMPARE(one.name, QString("FUSION ONE"));
+        QCOMPARE(one.freq, 44600625u);
+        QCOMPARE(one.scanList, 1);
+        QCOMPARE(one.scanLists, 0);
+        const Channel rpt = decodeChannel(img, 1);
+        QCOMPARE(rpt.shift, 2);
+        QCOMPARE(rpt.offset, 60000u);
+        QCOMPARE(toneText(rpt.txToneType, rpt.txToneCode), QString("88.5"));
+        QCOMPARE(powerNames().at(rpt.power), QString("HIGH"));
+        QCOMPARE(rpt.scanList, 2);
+        QCOMPARE(decodeChannel(img, 2).scanList, ScanListAll);
+        const Channel air = decodeChannel(img, 3);
+        QCOMPARE(modulationNames().at(air.modulation), QString("AM"));
+        QVERIFY(air.narrow);
+        const Channel far = decodeChannel(img, 599);
+        QCOMPARE(far.name, QString("FAR SLOT"));
+        QCOMPARE(far.scanList, 24);
+        QCOMPARE(companderNames().at(far.compander), QString("TX/RX"));
+        QCOMPARE(toneText(far.txToneType, far.txToneCode), QString("D023N"));
+        QCOMPARE(decodeChannel(img, 1023).name, QString("LAST"));        // name padded with zeros, as the radio saves it
+        QVERIFY(decodeChannel(img, 4).empty);
+        int used = 0;
+        for (int i = 0; i < channelCount(img); ++i) used += !decodeChannel(img, i).empty;
+        QCOMPARE(used, 7);
+        for (int i : {0, 1, 2, 3, 599, 1023}) QVERIFY2(channelProblems(img, i).isEmpty(), qPrintable(channelProblems(img, i).join(';')));
+        QVERIFY(channelProblems(img, 6).join(';').contains("Band marker"));
+    }
+    void fusionReencodingKeepsEverythingButBandMarkersAndNamePadding() {
+        const QByteArray img = fixture("fusion_v7.bin");
+        QByteArray out = img;
+        for (int i = 0; i < channelCount(img); ++i) {
+            const Channel c = decodeChannel(img, i);
+            if (!c.empty) encodeChannel(out, i, c);
+        }
+        QCOMPARE(out.left(0x4000), img.left(0x4000));                    // channel records
+        QCOMPARE(out.mid(0x4000, 1023 * 16), img.mid(0x4000, 1023 * 16)); // names
+        QCOMPARE(out.mid(0x4000 + 1023 * 16, 16), QByteArray("LAST      ") + QByteArray(6, '\0'));
+        QCOMPARE(out.mid(0x8800), img.mid(0x8800));                      // list names, VFOs, settings, calibration
+        for (int i = 0; i < 1024; ++i) {
+            QCOMPARE(quint8(out[0x8000 + 2 * i]) & 0xf8, quint8(img[0x8000 + 2 * i]) & 0xf8);     // only the 3 band bits may differ
+            QCOMPARE(out[0x8001 + 2 * i], img[0x8001 + 2 * i]);
+        }
+        QCOMPARE(quint8(out[0x8000 + 2 * 1023]), quint8(0x86));          // the firmware's own bit 7 is kept
+        QCOMPARE(quint8(out[0x8000 + 2 * 6]) & 7, 0);                     // 27 MHz belongs to band 0
+    }
+    void fusionEncodeWritesAndErasesAChannel() {
+        QByteArray img = fixture("fusion_v7.bin");
+        Channel c;
+        c.empty = false;
+        c.freq = 14550000; c.offset = 60000; c.shift = 2;
+        c.txToneType = 1; c.txToneCode = 8;
+        c.power = 7; c.step = 4; c.compander = 1; c.scanList = 17; c.txLock = true;
+        c.scrambler = 5;                                                  // v4.3 only: not stored
+        c.name = "NEW ONE";
+        encodeChannel(img, 4, c);
+        QCOMPARE(img.mid(4 * 16, 16), hex("f003de0060ea0000000810025c000400"));
+        QCOMPARE(img.mid(0x8000 + 2 * 4, 2), hex("0a11"));                // compander TX, band 2; list 17
+        QCOMPARE(img.mid(0x4000 + 4 * 16, 16), QByteArray("NEW ONE   ") + QByteArray(6, '\0'));
+        Channel back = decodeChannel(img, 4);
+        c.scrambler = 0;
+        QCOMPARE(back, c);
+        QVERIFY(channelProblems(img, 4).isEmpty());
+        encodeChannel(img, 4, Channel{});
+        QCOMPARE(img.mid(4 * 16, 16), QByteArray(16, '\xff'));
+        QCOMPARE(img.mid(0x8000 + 2 * 4, 2), hex("0700"));
+        QVERIFY(decodeChannel(img, 4).empty);
+        QCOMPARE(channelBytes(img, 4), channelBytes(fixture("fusion_v7.bin"), 4));
+        // a scan list number the firmware does not have is flagged
+        img[0x8001] = 40;
+        QVERIFY(channelProblems(img, 0).join(';').contains("scan list"));
+    }
+    void fusionScanListChoicesCarryTheListNames() {
+        QByteArray img = fixture("fusion_v7.bin");
+        const QStringList choices = scanListChoices(img);
+        QCOMPARE(choices.size(), 26);
+        QCOMPARE(choices.at(0), QString());
+        QCOMPARE(choices.at(1), QString("1 PMR"));
+        QCOMPARE(choices.at(2), QString("2 RPT"));
+        QCOMPARE(choices.at(3), QString("3"));
+        QCOMPARE(choices.at(24), QString("24 X"));
+        QCOMPARE(choices.at(ScanListAll), QString("ALL"));
+        QCOMPARE(settingValue(img, "listname0").toString(), QString("PMR"));
+        QCOMPARE(settingValue(img, "listname2").toString(), QString());
+        QVERIFY(setSettingValue(img, "listname2", "Air"));
+        QCOMPARE(img.mid(0x880E + 8, 4), QByteArray("Air "));
+        QCOMPARE(scanListChoices(img).at(3), QString("3 Air"));
+        QVERIFY(setSettingValue(img, "listname0", ""));
+        QCOMPARE(img.mid(0x880E, 4), QByteArray(4, '\xff'));
+        QVERIFY(!setSettingValue(img, "listname1", "LONG"));
+        QCOMPARE(img.mid(0x880E + 4, 4), QByteArray("RPT "));
+    }
+    void fusionReadsSettings() {
+        const QByteArray img = fixture("fusion_v7.bin");
+        auto shown = [&](const char *id) {
+            const Setting *s = findSetting(Model::Fusion7, id);
+            const int v = settingValue(img, id).toInt();
+            return v >= 0 ? s->options.at(v) : QString("(not set)");
+        };
+        QCOMPARE(settingValue(img, "squelch").toInt(), 3);
+        QCOMPARE(shown("tot"), QString("1 min"));
+        QCOMPARE(shown("set_rxa_fm"), QString("MID"));
+        QCOMPARE(shown("set_rxa_am"), QString("STOCK"));
+        QCOMPARE(shown("set_nav"), QString("UP/DOWN (UV-K5 V3)"));
+        QCOMPARE(shown("set_key"), QString("KEY_DOWN"));
+        QCOMPARE(settingValue(img, "key_lock").toBool(), false);
+        QCOMPARE(shown("vox"), QString("5"));
+        QCOMPARE(shown("mic_gain"), QString("+16.0dB"));
+        QCOMPARE(shown("backlight_min"), QString("1"));
+        QCOMPARE(shown("backlight_max"), QString("10"));
+        QCOMPARE(shown("rx_mode"), QString("FULL RX RESPOND"));
+        QCOMPARE(settingValue(img, "ste").toBool(), true);
+        QCOMPARE(shown("set_nfm"), QString("NARROWER"));
+        QCOMPARE(settingValue(img, "button_beep").toBool(), true);
+        QCOMPARE(shown("keyM_longpress_action"), QString("MONITOR"));
+        QCOMPARE(shown("key1_longpress_action"), QString("FOX HUNT"));
+        QCOMPARE(shown("key2_shortpress_action"), QString("SCAN"));
+        QCOMPARE(shown("welcome_mode"), QString("Picture (LOGO)"));
+        QCOMPARE(shown("TX_VFO"), QString("B"));
+        QCOMPARE(shown("set_rxg"), QString("ON"));
+        QCOMPARE(settingValue(img, "logo1").toString(), QString("K5 EDITOR"));
+        QCOMPARE(settingValue(img, "logo2").toString(), QString("FUSION"));
+        QCOMPARE(settingValue(img, "dtmf_preload_time").toInt(), 300);
+        QCOMPARE(settingValue(img, "dtmf_dtmf_up_code").toString(), QString("123"));
+        QCOMPARE(shown("slDef"), QString("MIX: the lists picked in the radio's menu"));
+        QCOMPARE(settingValue(img, "slPriorEnab").toBool(), true);
+        QCOMPARE(shown("slPriorCh1"), QString("Channel M1"));
+        QCOMPARE(shown("slPriorCh2"), QString("Channel M600"));
+        QCOMPARE(shown("call_channel"), QString("Channel M3"));
+        QCOMPARE(shown("int_flock"), QString("CE HAM (144-146, 430-440)"));
+        QCOMPARE(settingValue(img, "int_350en").toBool(), false);
+        QCOMPARE(shown("backlight_on_TX_RX"), QString("TX"));
+        QCOMPARE(settingValue(img, "mic_bar").toBool(), true);
+        QCOMPARE(shown("battery_text"), QString("PERCENT"));
+        QCOMPARE(settingValue(img, "live_DTMF_decoder").toBool(), true);
+        QCOMPARE(shown("set_lck"), QString("KEYS + PTT"));
+        QCOMPARE(shown("set_fnt"), QString("CAPS / ALT"));
+        QCOMPARE(shown("set_tmr"), QString("ON"));
+        QCOMPARE(shown("set_off_tmr"), QString("0h:30m"));
+        QCOMPARE(shown("set_gui"), QString("CLASSIC"));
+        QCOMPARE(shown("set_met"), QString("TINY"));
+        QCOMPARE(shown("set_inv"), QString("ON"));
+        QCOMPARE(settingValue(img, "set_contrast").toInt(), 12);
+        QCOMPARE(shown("set_tot"), QString("VISUAL"));
+        QCOMPARE(shown("set_eot"), QString("SOUND"));
+        QCOMPARE(shown("set_pwr"), QString("5W"));
+        QCOMPARE(shown("set_sav"), QString("LOGO"));
+        QCOMPARE(shown("set_scn"), QString("FAST"));
+        QCOMPARE(shown("set_ptt"), QString("ONEPUSH"));
+    }
+    void channelChoicesCarryTheChannelNames() {
+        QByteArray img = fixture("fusion_v7.bin");
+        const Setting *call = findSetting(Model::Fusion7, "call_channel"), *prior = findSetting(Model::Fusion7, "slPriorCh2");
+        QCOMPARE(settingOptionText(img, *call, 0), QString("Channel M1  FUSION ONE"));
+        QCOMPARE(settingOptionText(img, *call, 4), QString("Channel M5"));                 // empty slot
+        QCOMPARE(settingOptionText(img, *call, 1023), QString("Channel M1024  LAST"));
+        QCOMPARE(settingOptionText(img, *prior, 0), QString("None"));
+        QCOMPARE(settingOptionText(img, *prior, 600), QString("Channel M600  FAR SLOT"));
+        Channel c = decodeChannel(img, 1); c.name.clear(); encodeChannel(img, 1, c);
+        QCOMPARE(settingOptionText(img, *prior, 2), QString("Channel M2  145.60000"));     // no name: its frequency
+        QCOMPARE(settingOptionText(img, *findSetting(Model::Fusion7, "TX_VFO"), 1), QString("B"));
+        const Setting *def = findSetting(Model::Fusion7, "slDef");
+        QCOMPARE(settingOptionText(img, *def, 0), QString("List 1  PMR"));
+        QCOMPARE(settingOptionText(img, *def, 1), QString("List 2  RPT"));
+        QCOMPARE(settingOptionText(img, *def, 3), QString("List 4"));                      // no name
+        QCOMPARE(settingOptionText(img, *def, 24), def->options.at(24));                   // MIX
+        QCOMPARE(settingOptionText(img, *def, 25), def->options.at(25));                   // ALL
+        QVERIFY(setSettingValue(img, "listname3", "DX"));
+        QCOMPARE(settingOptionText(img, *def, 3), QString("List 4  DX"));
+        const QByteArray v43 = fixture("f4hwn_v43.bin");
+        QCOMPARE(settingOptionText(v43, *findSetting(Model::V43, "call_channel"), 1), QString("Channel M2  RPT VHF"));
+        QCOMPARE(settingOptionText(v43, *findSetting(Model::V43, "sl2PriorCh1"), 9), QString("Channel M9  MARINE"));
+        for (Model m : {Model::V43, Model::Fusion7}) {
+            int pickers = 0;
+            for (const Setting &s : settings(m)) pickers += s.channelsFrom >= 0;
+            QCOMPARE(pickers, m == Model::V43 ? 7 : 3);
+        }
+    }
+    void fusionWritingEverySettingBackChangesNothing() {
+        const QByteArray img = fixture("fusion_v7.bin");
+        QVERIFY(settings(Model::Fusion7).size() > 80);
+        int checked = 0;
+        for (const Setting &s : settings(Model::Fusion7)) {
+            QVERIFY2(!s.group.isEmpty() && !s.label.isEmpty(), qPrintable(s.id));
+            const QVariant v = settingValue(img, s.id);
+            QVERIFY2(v.isValid(), qPrintable(s.id));
+            if (s.kind == Setting::List && v.toInt() < 0) continue;
+            if (s.kind == Setting::Int && (v.toInt() < s.min || v.toInt() > s.max)) continue;
+            QByteArray out = img;
+            QVERIFY2(setSettingValue(out, s.id, v), qPrintable(s.id));
+            QVERIFY2(out == img, qPrintable(s.id));
+            ++checked;
+        }
+        QVERIFY(checked > 60);
+    }
+    void fusionSettingsAreStoredAsTheFirmwareReadsThem() {
+        QByteArray out = fixture("fusion_v7.bin");
+        // 16-bit channel numbers, low byte first; "no channel" is 1024
+        QVERIFY(setSettingValue(out, "call_channel", 999));               // Channel M1000
+        QCOMPARE(out.mid(0xA135, 2), hex("e703"));
+        QVERIFY(setSettingValue(out, "slPriorCh2", 0));                   // None
+        QCOMPARE(out.mid(0xA133, 2), hex("0004"));
+        QCOMPARE(settingValue(out, "slPriorCh2").toInt(), 0);
+        QVERIFY(setSettingValue(out, "slPriorCh1", 1024));                // Channel M1024
+        QCOMPARE(out.mid(0xA131, 2), hex("ff03"));
+        // default scan list: 1-24, then MIX = 26 and ALL = 25, beside the priority switch in bit 7
+        QVERIFY(setSettingValue(out, "slDef", 23));
+        QCOMPARE(quint8(out[0xA130]), quint8(0x80 | 24));
+        QVERIFY(setSettingValue(out, "slDef", 25));
+        QCOMPARE(quint8(out[0xA130]), quint8(0x80 | 25));
+        QVERIFY(setSettingValue(out, "slPriorEnab", false));
+        QCOMPARE(quint8(out[0xA130]), quint8(25));
+        // the scan speed bit is stored inverted
+        QVERIFY(setSettingValue(out, "set_scn", 0));                      // NORMAL
+        QCOMPARE(quint8(out[0xA15F]), quint8(0x67));
+        // RX mode depends on the main VFO (B here); full watch is dual watch 3
+        const struct { int value, cross, dual; } modes[] = {{0, 0, 0}, {1, 0, 2}, {2, 2, 0}, {3, 2, 2}, {4, 0, 3}, {5, 2, 3}};
+        for (const auto &m : modes) {
+            QVERIFY(setSettingValue(out, "rx_mode", m.value));
+            QCOMPARE(int(quint8(out[0xA00A])), m.cross);
+            QCOMPARE(int(quint8(out[0xA00C])), m.dual);
+            QCOMPARE(settingValue(out, "rx_mode").toInt(), m.value);
+        }
+        QVERIFY(setSettingValue(out, "vox", 0));
+        QCOMPARE(out.mid(0xA005, 2), hex("0000"));
+        QVERIFY(setSettingValue(out, "set_lck", 3));
+        QCOMPARE(quint8(out[0xA15A]), quint8(3));
+        QVERIFY(setSettingValue(out, "set_nfm", 0));
+        QCOMPARE(quint8(out[0xA00E]), quint8(0x01));                      // STE beside it stays on
+        QVERIFY(!setSettingValue(out, "int_flock", 10));                  // UNLOCK ALL only from the radio's menu
+        QVERIFY(!setSettingValue(out, "mic_gain", 9));
+        QVERIFY(!setSettingValue(out, "tot", 2));                         // N/U
+    }
+    void fusionFirstWriteIntoUnsetByteStartsFromFirmwareDefaults() {
+        QByteArray out(memSize(Model::Fusion7), '\xff');
+        QCOMPARE(settingValue(out, "set_ptt").toInt(), -1);
+        QCOMPARE(settingValue(out, "rx_mode").toInt(), -1);
+        QCOMPARE(settingValue(out, "slDef").toInt(), -1);
+        QCOMPARE(settingValue(out, "call_channel").toInt(), -1);
+        QCOMPARE(settingValue(out, "slPriorCh1").toInt(), 0);             // None
+        QVERIFY(setSettingValue(out, "set_ptt", 1));
+        QCOMPARE(quint8(out[0xA15F]), quint8(0x03));                      // scan speed stays NORMAL, power and saver at 0
+        QVERIFY(setSettingValue(out, "set_inv", 1));
+        QCOMPARE(quint8(out[0xA15D]), quint8(0x1a));                      // contrast 10
+        QVERIFY(setSettingValue(out, "key_lock", true));
+        QCOMPARE(quint8(out[0xA004]), quint8(0x41));                      // arrow keys stay as on the UV-K5 V3
+        QVERIFY(setSettingValue(out, "slPriorEnab", true));
+        QCOMPARE(quint8(out[0xA130]), quint8(0x81));
+        // after a full reset the display byte is not FF, but its bit 5 still marks it as never saved
+        out[0xA15D] = char(0xef);
+        QCOMPARE(settingValue(out, "set_contrast").toInt(), -1000);
+        QCOMPARE(settingValue(out, "set_gui").toInt(), -1);
+        QVERIFY(setSettingValue(out, "set_met", 1));
+        QCOMPARE(quint8(out[0xA15D]), quint8(0x4a));
+        QCOMPARE(settingValue(out, "set_contrast").toInt(), 10);
+    }
+    void fusionBlankImageIsEmptyAndTakesChannels() {
+        QByteArray img = blankImage(Model::Fusion7);
+        QCOMPARE(img.size(), 0xB190);
+        for (int i = 0; i < 1024; ++i) {
+            QVERIFY(decodeChannel(img, i).empty);
+            QVERIFY(channelProblems(img, i).isEmpty());
+        }
+        QCOMPARE(freeSlotsFrom(img, 0), 1024);
+        for (const Setting &s : settings(Model::Fusion7)) {
+            const QVariant v = settingValue(img, s.id);
+            QVERIFY2(v.isValid(), qPrintable(s.id));
+            if (s.kind == Setting::List) QVERIFY2(v.toInt() >= 0, qPrintable(s.id));
+            if (s.kind == Setting::Int) QVERIFY2(v.toInt() >= s.min && v.toInt() <= s.max, qPrintable(s.id));
+        }
+        QCOMPARE(settingValue(img, "logo1").toString(), QString("QUANSHENG"));
+        QCOMPARE(img.mid(0x9000, 0x1000), QByteArray(0x1000, '\xff'));    // VFOs
+        QCOMPARE(img.mid(0xA160), QByteArray(0xB190 - 0xA160, '\xff'));   // version stamp, mix, calibration
+        ImportOptions o;
+        o.firstSlot = 300;
+        o.scanList = 5;
+        const ImportResult r = importPreset(img, *findPresetGroup("pmr446"), o);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.placed.first(), 300);
+        const Channel c = decodeChannel(img, 315);
+        QCOMPARE(c.name, QString("PMR 16"));
+        QCOMPARE(c.scanList, 5);
+        QCOMPARE(c.scanLists, 0);
+        QVERIFY(channelProblems(img, 315).isEmpty());
+        QCOMPARE(freeSlotsFrom(img, 0), 1024 - 16);
+        // more channels than a v4.3 radio holds
+        QByteArray full = blankImage(Model::Fusion7);
+        int placed = 0;
+        for (const PresetGroup &g : presetGroups()) {
+            if (placed + g.channels.size() > 1024) break;
+            QVERIFY(importPreset(full, g, {}).ok);
+            placed += int(g.channels.size());
+        }
+        QVERIFY(placed > 200);
+        QCOMPARE(freeSlotsFrom(full, 0), 1024 - placed);
+    }
+    void fusionPlanNeverTouchesCalibrationOrTheVersionStamp() {
+        const QByteArray base = fixture("fusion_v7.bin");
+        QByteArray work = base;
+        for (int off : {0xA160, 0xA16F, 0xA178, 0xA200, 0xB000, 0xB100, 0xB18F}) work[off] = char(work[off] ^ 1);
+        QVERIFY(planWrites(base, work).isEmpty());
+        QVERIFY(differsOutsideWritable(base, work));
+        QVERIFY(!differsOutsideWritable(base, base));
+        work[0xA177] = char(work[0xA177] ^ 1);                 // last writable byte
+        work[0xA15F] = char(work[0xA15F] ^ 1);                 // last byte before the version stamp
+        work[0x3E70] = char(work[0x3E70] ^ 1);                 // channel 1000
+        const auto plan = planWrites(base, work);
+        QCOMPARE(plan.size(), 3);
+        QCOMPARE(plan[0].offset, 0x3E70);
+        QCOMPARE(plan[1].offset, 0xA158);
+        QCOMPARE(plan[2].offset, 0xA170);
+        for (const auto &b : plan) QCOMPARE(b.data.size(), 8);
+        for (int o = 0; o < 0xB190; ++o)
+            QCOMPARE(isWritable(Model::Fusion7, o), o < 0xA160 || (o >= 0xA170 && o < 0xA178));
+        QVERIFY(!isWritable(Model::None, 0));
+        // images for different firmwares are never compared
+        QVERIFY(planWrites(fixture("f4hwn_v43.bin"), work).isEmpty());
+    }
+    void fusionReadsWholeMemoryAndWritesOnlyWhatChanged() {
+        FakeRadio fake; fake.eeprom = fixture("fusion_v7.bin"); fake.firmware = "F4HWN v7.0.0";
+        const QByteArray base = fake.eeprom;
+        Radio radio(fake);
+        QCOMPARE(radio.hello(), QString("F4HWN v7.0.0"));
+        QCOMPARE(radio.readAll(readSizeForFirmware("F4HWN v7.0.0")), base);       // the size is not a whole number of packets
+        QByteArray work = base;
+        Channel c = decodeChannel(work, 599); c.name = "RENAMED"; c.scanList = 3; encodeChannel(work, 599, c);
+        QVERIFY(setSettingValue(work, "squelch", 5));
+        work[0xB010] = 0x11;                                                       // calibration differs in the image
+        QTemporaryDir dir;
+        const WriteResult r = writeToRadio(radio, base, work, {dir.path(), false, {}});
+        QCOMPARE(r.status, WriteResult::Ok);
+        QCOMPARE(r.radioImage.size(), 0xB190);
+        QList<QPair<int, int>> expected{{0x4000 + 599 * 16, 8}, {0x8000 + 599 * 2 - 6, 8}, {0xA000, 8}};
+        QCOMPARE(fake.writes, expected);
+        QCOMPARE(decodeChannel(fake.eeprom, 599).name, QString("RENAMED"));
+        QCOMPARE(decodeChannel(fake.eeprom, 599).scanList, 3);
+        QCOMPARE(fake.eeprom.mid(0xA160), base.mid(0xA160));
+        QVERIFY(fake.wasReset);
+        QFile backup(r.backupPath);
+        QVERIFY(backup.open(QIODevice::ReadOnly));
+        QCOMPARE(backup.readAll(), base);
+        QVERIFY(r.backupPath.contains("F4HWN-v7.0.0"));
+    }
+    void writeRefusesAnImageForTheOtherFirmware() {
+        QTemporaryDir dir;
+        {
+            FakeRadio fake; fake.eeprom = fixture("fusion_v7.bin"); fake.firmware = "F4HWN v7.0.0";
+            const QByteArray radioBefore = fake.eeprom, base = fixture("f4hwn_v43.bin");
+            QByteArray work = base; setSettingValue(work, "squelch", 4);
+            Radio radio(fake);
+            const WriteResult r = writeToRadio(radio, base, work, {dir.path(), false, {}});
+            QCOMPARE(r.status, WriteResult::WrongFirmware);
+            QVERIFY(fake.writes.isEmpty());
+            QCOMPARE(fake.eeprom, radioBefore);
+        }
+        {
+            FakeRadio fake; fake.eeprom = fixture("f4hwn_v43.bin");
+            const QByteArray radioBefore = fake.eeprom, base = fixture("fusion_v7.bin");
+            QByteArray work = base; setSettingValue(work, "squelch", 4);
+            Radio radio(fake);
+            const WriteResult r = writeToRadio(radio, base, work, {dir.path(), false, {}});
+            QCOMPARE(r.status, WriteResult::WrongFirmware);
+            QVERIFY(fake.writes.isEmpty());
+            QCOMPARE(fake.eeprom, radioBefore);
+        }
+        {
+            FakeRadio fake; fake.eeprom = fixture("fusion_v7.bin"); fake.firmware = "F4HWN v7.1.0";
+            const QByteArray base = fake.eeprom;
+            QByteArray work = base; setSettingValue(work, "squelch", 4);
+            Radio radio(fake);
+            QCOMPARE(writeToRadio(radio, base, work, {dir.path(), false, {}}).status, WriteResult::UnsupportedFirmware);
+            QVERIFY(fake.writes.isEmpty());
+        }
+    }
+    void fusionWriteStopsWhenRadioChangedTheSameBlock() {
+        FakeRadio fake; fake.eeprom = fixture("fusion_v7.bin"); fake.firmware = "F4HWN v7.0.0";
+        const QByteArray base = fake.eeprom;
+        QByteArray work = base; setSettingValue(work, "squelch", 5);       // 0xA001
+        fake.eeprom[0xA002] = 0x20;                                         // radio changed its timeout
+        fake.eeprom[0x9004] = 0x55;                                         // and saved VFO state elsewhere
+        QTemporaryDir dir; Radio radio(fake);
+        WriteResult r = writeToRadio(radio, base, work, {dir.path(), false, {}});
+        QCOMPARE(r.status, WriteResult::Conflict);
+        QCOMPARE(r.conflictOffsets, QList<int>{0xA000});
+        QVERIFY(fake.writes.isEmpty());
+        r = writeToRadio(radio, base, work, {dir.path(), true, {}});
+        QCOMPARE(r.status, WriteResult::Ok);
+        QCOMPARE(quint8(fake.eeprom[0xA001]), quint8(5));
+        QCOMPARE(quint8(fake.eeprom[0x9004]), quint8(0x55));
     }
 };
 

@@ -49,7 +49,7 @@ void RadioJob::run() {
         k5::Radio radio(transport);
         if (kind == Read) {
             firmware = radio.hello();
-            image = radio.readAll([this](int d, int t) { emit progress(tr("Reading the radio"), d, t); });
+            image = radio.readAll(k5::readSizeForFirmware(firmware), [this](int d, int t) { emit progress(tr("Reading the radio"), d, t); });
         } else {
             options.progress = [this](const QString &stage, int d, int t) { emit progress(stage, d, t); };
             result = k5::writeToRadio(radio, base, work, options);
@@ -59,14 +59,23 @@ void RadioJob::run() {
     }
 }
 
+static QString unsupportedText(const QString &firmware) {
+    return QObject::tr("The radio runs \"%1\". This program only writes to F4HWN v4.3 and F4HWN Fusion v7.0. Nothing was written.").arg(firmware);
+}
+
+static QString wrongFirmwareText(const QString &firmware, const QByteArray &image) {
+    return QObject::tr("The radio runs \"%1\", but these channels and settings are laid out for %2, which stores them differently. "
+                       "Nothing was written.").arg(firmware, k5::modelName(k5::modelOf(image)));
+}
+
 // What differs between two images, in words, for the confirmation before writing.
 static QStringList describeChanges(const QByteArray &from, const QByteArray &to) {
     QStringList lines;
-    for (int i = 0; i < k5::ChannelCount; ++i) {
+    const k5::Model model = k5::modelOf(to);
+    if (model == k5::Model::None || from.size() != to.size()) return lines;
+    for (int i = 0; i < k5::channelCount(model); ++i) {
+        if (k5::channelBytes(from, i) == k5::channelBytes(to, i)) continue;
         const Channel a = k5::decodeChannel(from, i), b = k5::decodeChannel(to, i);
-        const bool rawSame = from.mid(i * 16, 16) == to.mid(i * 16, 16) && from[0xd60 + i] == to[0xd60 + i] &&
-                             from.mid(0xf50 + i * 16, 16) == to.mid(0xf50 + i * 16, 16);
-        if (rawSame) continue;
         if (a.empty && !b.empty)
             lines << QObject::tr("Channel %1: new, %2 MHz \"%3\"").arg(i + 1).arg(b.freq / 100000.0, 0, 'f', 5).arg(b.name);
         else if (!a.empty && b.empty)
@@ -74,11 +83,11 @@ static QStringList describeChanges(const QByteArray &from, const QByteArray &to)
         else if (!b.empty)
             lines << QObject::tr("Channel %1 \"%2\": changed").arg(i + 1).arg(b.name);
     }
-    for (const k5::Setting &s : k5::settings()) {
+    for (const k5::Setting &s : k5::settings(model)) {
         const QVariant a = k5::settingValue(from, s.id), b = k5::settingValue(to, s.id);
         if (a == b) continue;
         auto show = [&](const QVariant &v) {
-            if (s.kind == k5::Setting::List) return v.toInt() >= 0 ? s.options.at(v.toInt()) : QObject::tr("(not set)");
+            if (s.kind == k5::Setting::List) return v.toInt() >= 0 ? k5::settingOptionText(to, s, v.toInt()) : QObject::tr("(not set)");
             if (s.kind == k5::Setting::Bool) return v.toBool() ? QObject::tr("on") : QObject::tr("off");
             return v.toString();
         };
@@ -119,7 +128,7 @@ void MainWindow::buildUi() {
     auto *newAct = bar->addAction(style()->standardIcon(QStyle::SP_FileIcon), tr("New"));
     newAct->setToolTip(tr("Start an empty image: no channels, default settings"));
     newAct->setShortcut(QKeySequence::New);
-    connect(newAct, &QAction::triggered, this, &MainWindow::newFile);
+    connect(newAct, &QAction::triggered, this, [this] { newFile(); });
     auto *openAct = bar->addAction(style()->standardIcon(QStyle::SP_DialogOpenButton), tr("Open image…"));
     m_saveAct = bar->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton), tr("Save image as…"));
     bar->addSeparator();
@@ -161,7 +170,7 @@ void MainWindow::buildUi() {
     filterEdit->setPlaceholderText(tr("Filter by name, frequency or number"));
     filterEdit->setClearButtonEnabled(true);
     auto *hideEmpty = new QCheckBox(tr("Hide empty slots"));
-    m_table = new QTableView;
+    m_table = new ChannelTable;
     m_table->setModel(m_filter);
     m_table->setItemDelegate(new ChannelDelegate(m_table));
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -216,17 +225,12 @@ void MainWindow::buildUi() {
     // ---- tabs
     auto *tabs = new QTabWidget;
     tabs->addTab(channelsPage, tr("Channels"));
-    QStringList groups;
-    for (const k5::Setting &s : k5::settings())
-        if (!groups.contains(s.group)) groups << s.group;
-    for (const QString &g : groups) {
-        auto *panel = new SettingsPanel(g);
-        m_panels << panel;
-        tabs->addTab(panel, g);
-        connect(panel, &SettingsPanel::edited, this, &MainWindow::updateState);
-        connect(panel, &SettingsPanel::rejected, this, [this](const QString &why) { notify(why, true); });
-    }
     m_tabs = tabs;
+    showLayout(k5::Model::V43);
+    // a settings tab lists channels by name, and those may have been edited meanwhile
+    connect(tabs, &QTabWidget::currentChanged, this, [this](int) {
+        if (auto *panel = qobject_cast<SettingsPanel *>(m_tabs->currentWidget())) panel->reload();
+    });
 
     m_banner = new QLabel;
     m_banner->setWordWrap(true);
@@ -245,10 +249,38 @@ void MainWindow::buildUi() {
     statusBar()->addPermanentWidget(m_status, 1);
 
     connect(m_model, &ChannelModel::edited, this, &MainWindow::updateState);
+    connect(m_model, &ChannelModel::cellSet, this, &MainWindow::spreadToSelection);
     connect(m_model, &ChannelModel::rejected, this, [this](const QString &why) { notify(why, true); });
 }
 
-void MainWindow::showTab(int index) { static_cast<QTabWidget *>(m_tabs)->setCurrentIndex(index); }
+void MainWindow::showTab(int index) { m_tabs->setCurrentIndex(index); }
+
+void MainWindow::showLayout(k5::Model model) {
+    if (model == k5::Model::None || model == m_layout) return;
+    m_layout = model;
+    const int current = m_tabs->currentIndex();
+    for (SettingsPanel *p : m_panels) {
+        m_tabs->removeTab(m_tabs->indexOf(p));
+        p->deleteLater();
+    }
+    m_panels.clear();
+    QStringList groups;
+    for (const k5::Setting &s : k5::settings(model))
+        if (!groups.contains(s.group)) groups << s.group;
+    for (const QString &g : groups) {
+        auto *panel = new SettingsPanel(model, g);
+        m_panels << panel;
+        m_tabs->addTab(panel, g);
+        connect(panel, &SettingsPanel::edited, this, &MainWindow::updateState);
+        connect(panel, &SettingsPanel::edited, m_table->viewport(), qOverload<>(&QWidget::update));     // scan list names show in the table
+        connect(panel, &SettingsPanel::rejected, this, [this](const QString &why) { notify(why, true); });
+    }
+    m_tabs->setCurrentIndex(qBound(0, current, m_tabs->count() - 1));
+    const bool fusion = model == k5::Model::Fusion7;
+    for (int c : {int(ChannelModel::List1), int(ChannelModel::List2), int(ChannelModel::List3), int(ChannelModel::Scrambler)})
+        m_table->setColumnHidden(c, fusion);
+    m_table->setColumnHidden(ChannelModel::ScanList, !fusion);
+}
 
 QString MainWindow::backupDir() const {
     const QString fallback = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + QStringLiteral("/backups");
@@ -273,7 +305,8 @@ void MainWindow::notify(const QString &text, bool warning) {
 }
 
 void MainWindow::updateState() {
-    const bool have = m_work.size() == k5::MemSize;
+    if (m_spreading) return;       // once, when all the rows are done
+    const bool have = k5::modelOf(m_work) != k5::Model::None;
     const bool known = !m_fromRadio || k5::firmwareSupported(m_firmware);
     const bool port = m_ports->count() > 0;
     m_readAct->setEnabled(port);
@@ -308,6 +341,7 @@ void MainWindow::setImage(const QByteArray &image, const QString &firmware, cons
     m_work = image;
     m_firmware = firmware;
     m_source = source;
+    showLayout(k5::modelOf(image));
     m_model->setImages(&m_work, &m_base);
     for (SettingsPanel *p : m_panels) p->setImages(&m_work, &m_base);
     m_table->resizeColumnsToContents();
@@ -316,7 +350,7 @@ void MainWindow::setImage(const QByteArray &image, const QString &firmware, cons
 }
 
 bool MainWindow::confirmDiscard() {
-    if (m_work.size() != k5::MemSize || !isDirty()) return true;
+    if (k5::modelOf(m_work) == k5::Model::None || !isDirty()) return true;
     return QMessageBox::question(this, tr("Discard changes?"),
                                  tr("You have changes that were not written to the radio or saved to a file. Discard them?"),
                                  QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Discard;
@@ -361,15 +395,15 @@ void MainWindow::readFromRadio() {
         m_fromRadio = true;
         setImage(j->image, j->firmware, tr("Radio on %1, firmware %2").arg(j->port, j->firmware));
         if (!k5::firmwareSupported(j->firmware))
-            notify(tr("This radio runs \"%1\". This program only understands F4HWN v4.3, so editing and writing are switched off. "
-                      "You can still save the memory image to a file as a backup.").arg(j->firmware), true);
+            notify(tr("This radio runs \"%1\". This program only understands F4HWN v4.3 and F4HWN Fusion v7.0, so editing and writing "
+                      "are switched off. You can still save the first 8 KiB of its memory to a file as a backup.").arg(j->firmware), true);
         else
             notify(QString());
     });
 }
 
 void MainWindow::writeToRadio(bool overwriteConflicts) {
-    if (m_work.size() != k5::MemSize) return;
+    if (k5::modelOf(m_work) == k5::Model::None) return;
     if (m_fromRadio) {
         startWrite(m_base, overwriteConflicts);
         return;
@@ -379,8 +413,11 @@ void MainWindow::writeToRadio(bool overwriteConflicts) {
     job->kind = RadioJob::Read;
     runJob(job, tr("Reading the radio to compare…"), [this](RadioJob *j) {
         if (!k5::firmwareSupported(j->firmware)) {
-            QMessageBox::warning(this, tr("Write to radio"),
-                                 tr("The radio runs \"%1\". This program only writes to F4HWN v4.3. Nothing was written.").arg(j->firmware));
+            QMessageBox::warning(this, tr("Write to radio"), unsupportedText(j->firmware));
+            return;
+        }
+        if (k5::modelForFirmware(j->firmware) != k5::modelOf(m_work)) {
+            QMessageBox::warning(this, tr("Write to radio"), wrongFirmwareText(j->firmware, m_work));
             return;
         }
         startWrite(j->image, false);
@@ -405,7 +442,7 @@ void MainWindow::startWrite(const QByteArray &base, bool overwriteConflicts) {
                         tr("Write %1 to the radio?").arg(counted(qMax(1, total), "change", "changes")), QMessageBox::Cancel, this);
         QString info = tr("A backup of the radio's current memory is saved first in:\n%1\n\n"
                           "Calibration data is never written. The radio restarts when the write is verified.").arg(backupDir());
-        if (base.mid(k5::ProgEnd, k5::ExtraStart - k5::ProgEnd) != m_work.mid(k5::ProgEnd, k5::ExtraStart - k5::ProgEnd))
+        if (k5::differsOutsideWritable(base, m_work))
             info += tr("\n\nThe calibration area in this image differs from the radio's. It will be left as it is on the radio.");
         box.setInformativeText(info);
         box.setDetailedText(lines.join('\n'));
@@ -432,8 +469,10 @@ void MainWindow::startWrite(const QByteArray &base, bool overwriteConflicts) {
             QMessageBox::information(this, tr("Write to radio"), tr("Nothing to write."));
             break;
         case k5::WriteResult::UnsupportedFirmware:
-            QMessageBox::warning(this, tr("Write to radio"),
-                                 tr("The radio runs \"%1\". This program only writes to F4HWN v4.3. Nothing was written.").arg(r.firmware));
+            QMessageBox::warning(this, tr("Write to radio"), unsupportedText(r.firmware));
+            break;
+        case k5::WriteResult::WrongFirmware:
+            QMessageBox::warning(this, tr("Write to radio"), wrongFirmwareText(r.firmware, j->work));
             break;
         case k5::WriteResult::Conflict: {
             QStringList where;
@@ -467,20 +506,35 @@ bool MainWindow::openFile(const QString &path) {
         return false;
     }
     const QByteArray data = f.readAll();
-    if (data.size() != k5::MemSize) {
-        QMessageBox::warning(this, tr("Open image"), tr("%1 is %2 bytes; a memory image is exactly %3 bytes.").arg(path).arg(data.size()).arg(k5::MemSize));
+    const k5::Model model = k5::modelOf(data);
+    if (model == k5::Model::None) {
+        QMessageBox::warning(this, tr("Open image"),
+                             tr("%1 is %2 bytes. A memory image is exactly %3 bytes (F4HWN v4.3) or %4 bytes (F4HWN Fusion v7.0).")
+                                 .arg(path).arg(data.size()).arg(k5::memSize(k5::Model::V43)).arg(k5::memSize(k5::Model::Fusion7)));
         return false;
     }
     m_fromRadio = false;
     setImage(data, QString(), QFileInfo(path).fileName());
-    notify(tr("Opened %1. The file is read as an F4HWN v4.3 image; an image from another firmware will show wrong values.").arg(QFileInfo(path).fileName()));
+    notify(tr("Opened %1. By its size the file is read as an %2 image; an image from another firmware will show wrong values.")
+               .arg(QFileInfo(path).fileName(), k5::modelName(model)));
     return true;
 }
 
-void MainWindow::newFile() {
+void MainWindow::newFile(k5::Model model) {
     if (!confirmDiscard()) return;
+    if (model == k5::Model::None) {
+        QMessageBox box(QMessageBox::Question, tr("New image"), tr("Which firmware is the new image for?"), QMessageBox::Cancel, this);
+        box.setInformativeText(tr("F4HWN v4.3 runs on the UV-K5, UV-K5(8) and UV-K6 with the DP32G030 chip: 200 channels.\n"
+                                  "F4HWN Fusion v7.0 runs on the UV-K5 V3 and UV-K1: 1024 channels."));
+        auto *v43 = box.addButton(k5::modelName(k5::Model::V43), QMessageBox::AcceptRole);
+        auto *fusion = box.addButton(k5::modelName(k5::Model::Fusion7), QMessageBox::AcceptRole);
+        box.exec();
+        if (box.clickedButton() == v43) model = k5::Model::V43;
+        else if (box.clickedButton() == fusion) model = k5::Model::Fusion7;
+        else return;
+    }
     m_fromRadio = false;
-    setImage(k5::blankImage(), QString(), tr("New image"));
+    setImage(k5::blankImage(model), QString(), tr("New %1 image").arg(k5::modelName(model)));
     notify(tr("New, empty image: no channels, default settings. Writing it to a radio replaces all the radio's channels and "
               "settings with the ones shown here. Calibration is never written."));
 }
@@ -534,7 +588,7 @@ void MainWindow::pasteChannels() {
     const QList<int> rows = selectedRows();
     if (m_clipboard.isEmpty() || rows.isEmpty()) return;
     const int first = rows.first();
-    const int count = qMin(int(m_clipboard.size()), k5::ChannelCount - first);
+    const int count = qMin(int(m_clipboard.size()), m_model->rowCount() - first);
     int overwritten = 0;
     for (int i = 0; i < count; ++i) overwritten += !m_model->channel(first + i).empty;
     if (overwritten && QMessageBox::question(this, tr("Paste"), tr("This replaces %1 starting at slot %2. Continue?").arg(counted(overwritten, "existing channel", "existing channels")).arg(first + 1)) != QMessageBox::Yes)
@@ -550,7 +604,7 @@ void MainWindow::deleteChannels() {
 void MainWindow::moveChannels(int delta) {
     QList<int> rows = selectedRows();
     if (rows.isEmpty()) return;
-    if (rows.first() + delta < 0 || rows.last() + delta >= k5::ChannelCount) return;
+    if (rows.first() + delta < 0 || rows.last() + delta >= m_model->rowCount()) return;
     if (delta > 0) std::reverse(rows.begin(), rows.end());
     for (int r : rows) m_model->swapChannels(r, r + delta);
     m_table->clearSelection();
@@ -564,6 +618,21 @@ void MainWindow::moveChannels(int delta) {
     if (cur.isValid()) m_table->selectionModel()->setCurrentIndex(cur, QItemSelectionModel::NoUpdate);
 }
 
+void MainWindow::spreadToSelection(int row, int column, const QVariant &value, int role) {
+    // A name or a frequency belongs to one channel; everything else can be shared.
+    if (m_spreading || column == ChannelModel::Name || column == ChannelModel::Freq) return;
+    const QList<int> rows = selectedRows();
+    if (rows.size() < 2 || !rows.contains(row)) return;
+    m_spreading = true;
+    int changed = 0;
+    for (int r : rows)
+        if (r != row && !m_model->channel(r).empty) changed += m_model->setData(m_model->index(r, column), value, role);
+    m_spreading = false;
+    updateState();
+    const QString what = m_model->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString();
+    statusBar()->showMessage(tr("%1 set for %2").arg(what, counted(changed + 1, "selected channel", "selected channels")), 4000);
+}
+
 void MainWindow::fixBandMarkers() {
     const int n = m_model->fixBandMarkers();
     notify(tr("Corrected the band marker of %1. Write to the radio to apply.").arg(counted(n, "channel", "channels")));
@@ -574,7 +643,9 @@ QString MainWindow::userListsDir() {
 }
 
 void MainWindow::importPresets(const QStringList &preselect) {
-    if (m_work.size() != k5::MemSize || (m_fromRadio && !k5::firmwareSupported(m_firmware))) return;
+    const k5::Model model = k5::modelOf(m_work);
+    if (model == k5::Model::None || (m_fromRadio && !k5::firmwareSupported(m_firmware))) return;
+    const int channelCount = k5::channelCount(model);
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Add ready-made channel lists"));
     dialog.resize(680, 640);
@@ -620,12 +691,16 @@ void MainWindow::importPresets(const QStringList &preselect) {
     note->setMinimumHeight(note->fontMetrics().lineSpacing() * 2);
 
     int firstFree = 0;
-    while (firstFree < k5::ChannelCount - 1 && !k5::decodeChannel(m_work, firstFree).empty) ++firstFree;
+    while (firstFree < channelCount - 1 && !k5::decodeChannel(m_work, firstFree).empty) ++firstFree;
     auto *start = new QSpinBox;
-    start->setRange(1, k5::ChannelCount);
+    start->setRange(1, channelCount);
     start->setValue(firstFree + 1);
     auto *scanList = new QComboBox;
-    scanList->addItems({tr("no scan list"), tr("scan list 1"), tr("scan list 2"), tr("scan list 3")});
+    scanList->addItem(tr("no scan list"));
+    const QStringList listNames = k5::scanListChoices(m_work);      // on Fusion the lists can have names
+    for (int i = 1; i <= k5::scanListCount(model); ++i)
+        scanList->addItem(tr("scan list %1").arg(model == k5::Model::Fusion7 ? listNames.at(i) : QString::number(i)));
+    scanList->setMaxVisibleItems(25);
     auto *airLock = new QCheckBox(tr("Switch on TX lock for the 118–137 MHz channels, so the radio never transmits on them"));
     airLock->setChecked(true);
     auto *summary = new QLabel;
@@ -661,9 +736,9 @@ void MainWindow::importPresets(const QStringList &preselect) {
         const bool fits = wanted <= free;
 
         // the bar shows the radio's channel memory: what is used now plus what is ticked
-        room->setRange(0, k5::ChannelCount);
-        room->setValue(qMin(k5::ChannelCount, k5::ChannelCount - freeAll + wanted));
-        room->setFormat(tr("%1 in use + %2 selected of %3").arg(k5::ChannelCount - freeAll).arg(wanted).arg(k5::ChannelCount));
+        room->setRange(0, channelCount);
+        room->setValue(qMin(channelCount, channelCount - freeAll + wanted));
+        room->setFormat(tr("%1 in use + %2 selected of %3").arg(channelCount - freeAll).arg(wanted).arg(channelCount));
         room->setStyleSheet(fits ? QString() : QStringLiteral("QProgressBar { text-align: center; } QProgressBar::chunk { background: #c0392b; }"));
 
         QStringList lines, warnings;
