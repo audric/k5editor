@@ -67,9 +67,8 @@ a file as a backup, but not edited or written.
 
 ## Install
 
-Current release: **v0.3.0** ([all releases](https://github.com/audric/k5editor/releases)).
-The packages are built by GitHub. Fusion v7.0 support and editing several channels at
-once came after v0.3.0: until the next release, build from source to get them.
+Current release: **v0.4.0** ([all releases](https://github.com/audric/k5editor/releases)).
+The packages are built by GitHub.
 
 ### Linux
 
@@ -79,15 +78,15 @@ Pi OS). They need Debian 12, Raspberry Pi OS Bookworm, Ubuntu 24.04, or newer.
 On a PC:
 
 ```sh
-wget https://github.com/audric/k5editor/releases/download/v0.3.0/k5editor_0.3.0_amd64.deb
-sudo apt install ./k5editor_0.3.0_amd64.deb
+wget https://github.com/audric/k5editor/releases/download/v0.4.0/k5editor_0.4.0_amd64.deb
+sudo apt install ./k5editor_0.4.0_amd64.deb
 ```
 
 On a Raspberry Pi:
 
 ```sh
-wget https://github.com/audric/k5editor/releases/download/v0.3.0/k5editor_0.3.0_arm64.deb
-sudo apt install ./k5editor_0.3.0_arm64.deb
+wget https://github.com/audric/k5editor/releases/download/v0.4.0/k5editor_0.4.0_arm64.deb
+sudo apt install ./k5editor_0.4.0_arm64.deb
 ```
 
 Then start **K5 Editor** from the applications menu, or run `k5editor`. `apt` installs
@@ -101,7 +100,7 @@ Your user needs access to the serial port, usually by being in the `dialout` gro
 ### Windows
 
 Download
-[`k5editor-0.3.0-windows-x64.zip`](https://github.com/audric/k5editor/releases/download/v0.3.0/k5editor-0.3.0-windows-x64.zip),
+[`k5editor-0.4.0-windows-x64.zip`](https://github.com/audric/k5editor/releases/download/v0.4.0/k5editor-0.4.0-windows-x64.zip),
 unpack it anywhere and start `k5editor.exe` from the unpacked folder. There is no
 installer, and the folder already holds the Qt libraries.
 
